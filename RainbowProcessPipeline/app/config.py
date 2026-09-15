@@ -1,0 +1,17 @@
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    # AWS / LocalStack
+    aws_access_key_id: str = "test"
+    aws_secret_access_key: str = "test"
+    aws_default_region: str = "us-east-1"
+    aws_endpoint_url: str = "http://localstack:4566"
+    s3_bucket: str = "datalake"
+    dynamodb_dedupe_table: str = "dedupe-table"
+
+    class Config:
+        env_file = ".env"
+        extra = "ignore"
+
+
+settings = Settings()

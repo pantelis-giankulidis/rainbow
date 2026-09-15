@@ -1,0 +1,222 @@
+name: rainbow-platform
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  localstack_data:
+  neo4j_data:
+  neo4j_logs:
+  mssql_data:
+  solace_data:
+
+services:
+  rainbow:
+    build:
+      context: ./Rainbow
+      dockerfile: DockerFile
+    image: ${CI_REGISTRY_IMAGE:-rainbow-platform}/rainbow:${CI_COMMIT_SHORT_SHA:-latest}
+    env_file:
+      - .env
+    ports:
+      - "8004:8000"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mssql-init:
+        condition: service_completed_successfully
+      localstack-init:
+        condition: service_completed_successfully
+    networks: [ backend ]
+
+  rainbow-process-pipeline:
+    build:
+      context: ./RainbowProcessPipeline
+      dockerfile: DockerFile
+    image: ${CI_REGISTRY_IMAGE:-rainbow-platform}/rainbow-process-pipeline:${CI_COMMIT_SHORT_SHA:-latest}
+    env_file: .env
+    ports:
+      - "8002:8002"
+    depends_on:
+      localstack-init:
+        condition: service_completed_successfully
+    networks: [ backend ]
+
+  rainbow-dataset-pipeline:
+    build:
+      context: ./RainbowDatasetPipeline
+      dockerfile: DockerFile
+    image: ${CI_REGISTRY_IMAGE:-rainbow-platform}/rainbow-dataset-pipeline:${CI_COMMIT_SHORT_SHA:-latest}
+    env_file: .env
+    ports:
+      - "8001:8001"
+    depends_on:
+      localstack-init:
+        condition: service_completed_successfully
+    networks: [ backend ]
+
+  message-polisher:
+    build:
+      context: ./message_polisher
+      dockerfile: Dockerfile
+    image: ${CI_REGISTRY_IMAGE:-rainbow-platform}/message-polisher:${CI_COMMIT_SHORT_SHA:-latest}
+    env_file: .env
+    environment:
+      - DATASET_SOLACE_QUEUE=${SOLACE_QUEUE_1}
+      - PROCESS_SOLACE_QUEUE=${SOLACE_QUEUE_2}
+      - DATASET_PIPELINE_URL=http://rainbow-dataset-pipeline:8001/messages
+      - PROCESS_PIPELINE_URL=http://rainbow-process-pipeline:8002/messages
+    ports:
+      - "8009:8009"
+    depends_on:
+      rainbow-dataset-pipeline:
+        condition: service_started
+      rainbow-process-pipeline:
+        condition: service_started
+      solace-init:
+        condition: service_completed_successfully
+    networks: [ backend ]
+
+  graph-updater:
+    build:
+      context: ./GraphUpdater
+      dockerfile: DockerFile
+    image: ${CI_REGISTRY_IMAGE:-rainbow-platform}/graph-updater:${CI_COMMIT_SHORT_SHA:-latest}
+    ports:
+      - "8003:8003"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      solace-init:
+        condition: service_completed_successfully
+    networks: [ backend ]
+
+  localstack:
+    image: localstack/localstack:3.6
+    container_name: localstack
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=s3,dynamodb
+      - DEBUG=0
+      - PERSISTENCE=1
+    volumes:
+      - localstack_data:/var/lib/localstack
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [ backend ]
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:4566/_localstack/health" ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  localstack-init:
+    image: amazon/aws-cli:2.17.62
+    container_name: localstack-init
+    depends_on:
+      localstack:
+        condition: service_healthy
+    env_file: .env
+    entrypoint: [ "/bin/sh", "/init/init-aws.sh" ]
+    volumes:
+      - ./init/localstack:/init
+    networks: [ backend ]
+
+  neo4j:
+    image: neo4j:5.23-community
+    container_name: neo4j
+    ports:
+      - "7474:7474" # browser UI
+      - "7687:7687" # bolt
+    environment:
+      - NEO4J_AUTH=neo4j/neo4jpassword
+      - NEO4J_PLUGINS=["apoc"]
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    networks: [ backend ]
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -q -O /dev/null http://localhost:7474 || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    networks: [ backend ]
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: mssql
+    environment:
+      - ACCEPT_EULA=Y
+      - MSSQL_SA_PASSWORD=YourStrong!Passw0rd
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql_data:/var/opt/mssql
+    networks: [ backend ]
+    healthcheck:
+      test: [ "CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mssql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: mssql-init
+    depends_on:
+      mssql:
+        condition: service_healthy
+    entrypoint: [ "/bin/bash", "/init/init.sh" ]
+    volumes:
+      - ./init/mssql:/init
+    networks: [ backend ]
+
+  solace:
+    platform: linux/amd64
+    image: solace/solace-pubsub-standard:latest
+    container_name: solace
+    shm_size: 2g
+    ulimits:
+      nofile:
+        soft: 2448
+        hard: 1048576
+    ports:
+      - "8080:8080" # SEMP / web management
+      - "55554:55554" # SMF messaging
+      - "8008:8008" # web messaging
+    environment:
+      - username_admin_globalaccesslevel=admin
+      - username_admin_password=admin
+    volumes:
+      - solace_data:/var/lib/solace
+    networks: [ backend ]
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f -u admin:admin http://localhost:8080/SEMP/v2/monitor/about || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  solace-init:
+    image: curlimages/curl:8.10.1
+    container_name: solace-init
+    depends_on:
+      solace:
+        condition: service_healthy
+    env_file: .env
+    entrypoint: [ "/bin/sh", "/init/init-solace.sh" ]
+    volumes:
+      - ./init/solace:/init
+    networks: [ backend ]

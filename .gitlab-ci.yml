@@ -1,0 +1,225 @@
+stages:
+  - test
+  - scan
+  - build
+  - deploy
+
+variables:
+  BUILD_ONLY: 
+    value: "NO"
+    description: "Trigger build only and not deploy mode"
+    options:
+      - "NO"
+      - "YES"
+  
+
+  DEPLOY_ITSI_BOUNDARY:
+    value: "NO"
+    options:
+      - "NO"
+      - "YES"
+  
+  TARGET_ENV:
+    value: "DEV"
+    description: "Deployment environment"
+    options:
+      - "DEV"
+      - "SIT"
+      - "UAT"
+      - "PROD"
+
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  POETRY_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pypoetry"
+
+cache:
+  key: "${CI_COMMIT_REF_SLUG}"
+  paths:
+    - .cache/pip
+    - .cache/pypoetry
+
+# =========================================================================
+# TEST STAGE
+# =========================================================================
+.test_template:
+  stage: test
+  image: python:3.14-slim
+  before_script:
+    - apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
+    - curl -sSL https://install.python-poetry.org | python3 -
+    - export PATH="/root/.local/bin:$PATH"
+    - cd $APP_DIR
+    - poetry install --no-interaction --no-ansi
+  script:
+    - poetry run pip install pytest
+    - poetry run pytest || [ $? -eq 5 ]
+
+test:rainbow:
+  extends: .test_template
+  variables:
+    APP_DIR: "Rainbow"
+
+test:process-pipeline:
+  extends: .test_template
+  variables:
+    APP_DIR: "RainbowProcessPipeline"
+
+test:dataset-pipeline:
+  extends: .test_template
+  variables:
+    APP_DIR: "RainbowDatasetPipeline"
+
+# =========================================================================
+# SCAN STAGE (SonarQube)
+# =========================================================================
+sonar-scan:
+  stage: scan
+  image: 
+    name: sonarsource/sonar-scanner-cli:latest
+    entrypoint: [""]
+  cache:
+    key: "${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .sonar/cache
+  variables:
+    SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"
+  script:
+    - sonar-scanner
+  allow_failure: true
+
+# =========================================================================
+# BUILD STAGE (using Kaniko for secure, unprivileged Docker builds)
+# =========================================================================
+.build_template:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:v1.14.0-debug
+    entrypoint: [""]
+  script:
+    - mkdir -p /kaniko/.docker
+    - echo "{\"auths\":{\"$CI_REGISTRY\":{\"username\":\"$CI_REGISTRY_USER\",\"password\":\"$CI_REGISTRY_PASSWORD\"}}}" > /kaniko/.docker/config.json
+    - /kaniko/executor
+      --context "${CI_PROJECT_DIR}/${CONTEXT_DIR}"
+      --dockerfile "${CI_PROJECT_DIR}/${CONTEXT_DIR}/DockerFile"
+      --destination "${CI_REGISTRY_IMAGE}/${IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}"
+      --destination "${CI_REGISTRY_IMAGE}/${IMAGE_NAME}:latest"
+
+build:rainbow:
+  extends: .build_template
+  variables:
+    CONTEXT_DIR: "Rainbow"
+    IMAGE_NAME: "rainbow"
+
+build:rainbow-process-pipeline:
+  extends: .build_template
+  variables:
+    CONTEXT_DIR: "RainbowProcessPipeline"
+    IMAGE_NAME: "rainbow-process-pipeline"
+
+build:rainbow-dataset-pipeline:
+  extends: .build_template
+  variables:
+    CONTEXT_DIR: "RainbowDatasetPipeline"
+    IMAGE_NAME: "rainbow-dataset-pipeline"
+
+build:graph-updater:
+  extends: .build_template
+  variables:
+    CONTEXT_DIR: "GraphUpdater"
+    IMAGE_NAME: "graph-updater"
+
+# =========================================================================
+# DEPLOY STAGE (using Docker Compose over SSH)
+# =========================================================================
+.deploy_template:
+  stage: deploy
+  image: alpine:latest
+  before_script:
+    - apk add --no-cache openssh-client bash
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+    - chmod 644 ~/.ssh/known_hosts
+  script:
+    # Create deployment directory on remote host
+    - ssh $SSH_USER@$SSH_HOST "mkdir -p /opt/rainbow"
+    # Copy docker-compose and init scripts to remote host
+    - scp docker-compose.yaml $SSH_USER@$SSH_HOST:/opt/rainbow/docker-compose.yaml
+    - scp -r init $SSH_USER@$SSH_HOST:/opt/rainbow/
+    # Generate environment file on remote host using deployment variables
+    - |
+      ssh $SSH_USER@$SSH_HOST "cat << 'EOF' > /opt/rainbow/.env
+      CI_REGISTRY_IMAGE=${CI_REGISTRY_IMAGE}
+      CI_COMMIT_SHORT_SHA=${CI_COMMIT_SHORT_SHA}
+      SOLACE_QUEUE_1=${SOLACE_QUEUE_1}
+      SOLACE_QUEUE_2=${SOLACE_QUEUE_2}
+      AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION}
+      S3_BUCKET=${S3_BUCKET}
+      DYNAMODB_DEDUPE_TABLE=${DYNAMODB_DEDUPE_TABLE}
+      EOF"
+    # Login to registry and run docker-compose
+    - ssh $SSH_USER@$SSH_HOST "docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY"
+    - ssh $SSH_USER@$SSH_HOST "cd /opt/rainbow && docker compose pull && docker compose up -d"
+    - cd terraform/uat
+    - terraform init
+    - terraform plan -var="image_tag=$IMAGE_TAG"
+    - terraform apply -auto-approve -var="image_tag=$IMAGE_TAG"
+    
+  rules:
+    - if: $BUILD_ONLY == "NO"
+    - when: never
+
+deploy:sit:
+  extends: .deploy_template
+  variables:
+    SSH_PRIVATE_KEY: "$SIT_SSH_PRIVATE_KEY"
+    SSH_HOST: "$SIT_HOST"
+    SSH_USER: "$SIT_USER"
+    SOLACE_QUEUE_1: "$SIT_SOLACE_QUEUE_1"
+    SOLACE_QUEUE_2: "$SIT_SOLACE_QUEUE_2"
+    AWS_DEFAULT_REGION: "us-east-1"
+    S3_BUCKET: "rainbow-sit-datalake"
+    DYNAMODB_DEDUPE_TABLE: "rainbow-sit-dedupe"
+  environment:
+    name: sit
+  rules:
+    - if: $CI_COMMIT_BRANCH == "develop" && $BUILD_ONLY == "NO" && TARGET_ENV == "SIT"
+      when: manual
+    - when: never
+
+deploy:uat:
+  extends: .deploy_template
+  variables:
+    SSH_PRIVATE_KEY: "$UAT_SSH_PRIVATE_KEY"
+    SSH_HOST: "$UAT_HOST"
+    SSH_USER: "$UAT_USER"
+    SOLACE_QUEUE_1: "$UAT_SOLACE_QUEUE_1"
+    SOLACE_QUEUE_2: "$UAT_SOLACE_QUEUE_2"
+    AWS_DEFAULT_REGION: "us-east-1"
+    S3_BUCKET: "rainbow-uat-datalake"
+    DYNAMODB_DEDUPE_TABLE: "rainbow-uat-dedupe"
+  environment:
+    name: uat
+  rules:
+    - if: $CI_COMMIT_BRANCH =~ /^release/
+    - if: $CI_COMMIT_BRANCH == "uat"
+
+deploy:prod:
+  extends: .deploy_template
+  variables:
+    SSH_PRIVATE_KEY: "$PROD_SSH_PRIVATE_KEY"
+    SSH_HOST: "$PROD_HOST"
+    SSH_USER: "$PROD_USER"
+    SOLACE_QUEUE_1: "$PROD_SOLACE_QUEUE_1"
+    SOLACE_QUEUE_2: "$PROD_SOLACE_QUEUE_2"
+    AWS_DEFAULT_REGION: "us-east-1"
+    S3_BUCKET: "rainbow-prod-datalake"
+    DYNAMODB_DEDUPE_TABLE: "rainbow-prod-dedupe"
+  environment:
+    name: prod
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+      when: manual
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual

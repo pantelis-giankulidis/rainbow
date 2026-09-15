@@ -1,0 +1,4 @@
+include:
+  - component:
+    inputs:
+      anchor_name: .devops_creds

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[project]
+name = "rainbow"
+version = "0.1.0"
+description = ""
+packages = [{include = "rainbow", from = "app"}]
+authors = [
+    {name = "pandelis-giankulidis",email = "pantelis.giankoulidis+1@gmail.com"}
+]
+readme = "README.md"
+requires-python = ">=3.14, <4.0"
+dependencies = [
+    "solace-pubsubplus (>=1.11.0,<2.0.0)",
+    "uvicorn (>=0.51.0,<0.52.0)",
+    "fastapi (>=0.139.0,<0.140.0)",
+    "sqlalchemy (>=2.0.51,<3.0.0)",
+    "poetry-dotenv-plugin (>=0.2.0,<0.3.0)",
+    "pyodbc (>=5.3.0,<6.0.0)",
+    "pymssql (>=2.3.13,<3.0.0)",
+    "alembic (>=1.18.5,<2.0.0)",
+    "python-jose (>=3.5.0,<4.0.0)",
+    "aiohttp (>=3.14.3,<4.0.0)",
+    "aioodbc (>=0.5.0,<0.6.0)",
+    "greenlet (>=3.5.4,<4.0.0)"
+]
+
+[tool.poetry]
+package-mode = false
