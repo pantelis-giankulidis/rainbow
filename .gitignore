@@ -56,3 +56,5 @@ override.tf.json
 # Docker local overrides
 docker-compose.override.yaml
 docker-compose.override.yml
+
+*.pyc
