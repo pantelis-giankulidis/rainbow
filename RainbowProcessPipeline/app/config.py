@@ -8,6 +8,8 @@ class Settings(BaseSettings):
     aws_endpoint_url: str = "http://localstack:4566"
     s3_bucket: str = "datalake"
     dynamodb_dedupe_table: str = "dedupe-table"
+    dedupe_lease_seconds: int = 60
+    dedupe_ttl_seconds: int = 24 * 60 * 60
 
     class Config:
         env_file = ".env"

@@ -59,20 +59,24 @@ def _deliver(url: str, payload: dict) -> None:
 
 
 class ForwardingHandler(MessageHandler):
-    def __init__(self, consumer_name: str, consumer_url: str):
+    def __init__(self, consumer_name: str, consumer_url: str, receiver):
         self.consumer_name = consumer_name
         self.consumer_url = consumer_url
+        self.receiver = receiver
 
     def on_message(self, message):
-        payload = _payload_from_message(message)
-        payload = {**payload, "message_id": str(uuid.uuid4())}
-        log.info("Received and polished message: %s", json.dumps(payload, sort_keys=True))
-        _deliver(self.consumer_url, payload)
-        log.info(
-            "Forwarded message %s to the %s pipeline",
-            payload["message_id"],
-            self.consumer_name,
-        )
+        try:
+            payload = _payload_from_message(message)
+            payload = {**payload, "message_id": str(uuid.uuid4())}
+            log.info("Received and polished message: %s", json.dumps(payload, sort_keys=True))
+            _deliver(self.consumer_url, payload)
+            log.info(
+                "Forwarded message %s to the %s pipeline",
+                payload["message_id"],
+                self.consumer_name,
+            )
+        finally:
+            self.receiver.ack(message)
 
 
 def start_consumer_in_background() -> tuple[MessagingService, list]:
@@ -88,7 +92,7 @@ def start_consumer_in_background() -> tuple[MessagingService, list]:
             .build(Queue.durable_exclusive_queue(queue_name))
         )
         receiver.start()
-        receiver.receive_async(ForwardingHandler(consumer_name, consumer_url))
+        receiver.receive_async(ForwardingHandler(consumer_name, consumer_url, receiver))
         receivers.append(receiver)
         log.info("Consuming from Solace queue '%s' for %s", queue_name, consumer_name)
     return service, receivers

@@ -41,3 +41,7 @@ async def lifespan(app: FastAPI):
 
     logger.info("Shutting down Load Balancer...")
     await lb.stop()
+
+
+
+
