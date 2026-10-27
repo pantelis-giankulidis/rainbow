@@ -6,6 +6,7 @@
 
 # Python bytecode and caches
 __pycache__/
+*.pyc
 *.py[cod]
 *$py.class
 .pytest_cache/
@@ -56,5 +57,3 @@ override.tf.json
 # Docker local overrides
 docker-compose.override.yaml
 docker-compose.override.yml
-
-*.pyc
