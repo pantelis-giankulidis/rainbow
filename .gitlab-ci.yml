@@ -157,6 +157,8 @@ build:graph-updater:
       AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION}
       S3_BUCKET=${S3_BUCKET}
       DYNAMODB_DEDUPE_TABLE=${DYNAMODB_DEDUPE_TABLE}
+      DEDUPE_LEASE_SECONDS=${DEDUPE_LEASE_SECONDS}
+      DEDUPE_TTL_SECONDS=${DEDUPE_TTL_SECONDS}
       EOF"
     # Login to registry and run docker-compose
     - ssh $SSH_USER@$SSH_HOST "docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY"
@@ -181,6 +183,8 @@ deploy:sit:
     AWS_DEFAULT_REGION: "us-east-1"
     S3_BUCKET: "rainbow-sit-datalake"
     DYNAMODB_DEDUPE_TABLE: "rainbow-sit-dedupe"
+    DEDUPE_LEASE_SECONDS: "60"
+    DEDUPE_TTL_SECONDS: "86400"
   environment:
     name: sit
   rules:
@@ -199,6 +203,8 @@ deploy:uat:
     AWS_DEFAULT_REGION: "us-east-1"
     S3_BUCKET: "rainbow-uat-datalake"
     DYNAMODB_DEDUPE_TABLE: "rainbow-uat-dedupe"
+    DEDUPE_LEASE_SECONDS: "60"
+    DEDUPE_TTL_SECONDS: "86400"
   environment:
     name: uat
   rules:
@@ -216,6 +222,8 @@ deploy:prod:
     AWS_DEFAULT_REGION: "us-east-1"
     S3_BUCKET: "rainbow-prod-datalake"
     DYNAMODB_DEDUPE_TABLE: "rainbow-prod-dedupe"
+    DEDUPE_LEASE_SECONDS: "60"
+    DEDUPE_TTL_SECONDS: "86400"
   environment:
     name: prod
   rules:
